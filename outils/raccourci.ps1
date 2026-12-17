@@ -1,5 +1,5 @@
 ﻿# Crée le raccourci « Muad'Dib » sur le bureau et dans le menu Démarrer (cherche « Muad'Dib » avec la touche Windows).
-# Appelé par installer.bat, ou par Muad'Dib (Réglages, Avancé, « Créer le raccourci »).
+# Appelé par installer.bat, ou par Muad'Dib (Réglages, Données, « Créer le raccourci du bureau »).
 $ErrorActionPreference = 'Stop'
 $dossier = Split-Path -Parent $PSScriptRoot
 $cible = Join-Path $dossier 'lancer.bat'

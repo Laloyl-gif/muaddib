@@ -234,7 +234,10 @@ function rCompte(z) {
 function rDonnees(z) {
   z.innerHTML = `<section><h2>Importer tes lectures</h2><p class="muet">Un fichier CSV exporté de <b>Goodreads</b> (My Books › Import and export › Export library), de <b>StoryGraph</b> (Manage account › Export), ou un tableur avec les colonnes Titre, Auteur, Note (sur 5 ou 10), Date de lecture, Statut (lu, en cours, à lire).</p>
       <input type="file" accept=".csv,text/csv" data-fichier><div data-tache></div></section>
+    ${/Windows/i.test(navigator.userAgent) ? `<section><h2>Raccourci du bureau</h2><p class="muet">Crée le raccourci « Muad'Dib » sur le bureau et dans le menu Démarrer.</p><button class="bouton" data-raccourci>Créer le raccourci du bureau</button></section>` : ""}
     <section><h2>Exporter</h2><p class="muet">Tout ton profil dans un fichier (lectures, notes, listes, réglages).</p><a class="bouton" href="/api/export" download="muaddib.json">Télécharger mes données</a></section>`;
+  const rac = $("[data-raccourci]", z);
+  if (rac) rac.onclick = async () => { try { await S.post("/api/raccourci"); S.toast("Raccourci créé sur le bureau et dans le menu Démarrer"); } catch (er) { S.toast(er.message); } };
   $("[data-fichier]", z).onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
     const r = await S.post("/api/import", await f.arrayBuffer(), true).catch(err => ({ erreur: err.message }));

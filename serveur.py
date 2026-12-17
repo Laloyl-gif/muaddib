@@ -298,6 +298,19 @@ class App:
         self.synchro.demander(1)
         return self.etat()
 
+    def creer_raccourci(self):
+        """Windows : le raccourci « Muad'Dib » sur le bureau et dans le menu Démarrer."""
+        if os.name != "nt":
+            raise ValueError("Le raccourci ne se crée que sur Windows (sur Linux ou Mac : installer.sh).")
+        import subprocess
+        script = os.path.join(config.RACINE, "outils", "raccourci.ps1")
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
+                           capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        texte = (r.stdout + r.stderr).strip()
+        if r.returncode != 0:
+            raise ValueError("Raccourci impossible : " + texte[-300:])
+        return {"ok": True, "message": texte}
+
     def _apres_compte(self):
         livres.poser_cle_hardcover(self.stock.appareil.get("hardcover") or "")
         threading.Thread(target=self.assurer_fiches, daemon=True).start()
@@ -805,6 +818,8 @@ def fabriquer_handler(app):
                 return self._envoyer(200, app.choisir_profil(self._json()))
             if r == "reglages":
                 return self._envoyer(200, app.reglages(self._json()))
+            if r == "raccourci":
+                return self._envoyer(200, app.creer_raccourci())
             if r == "sync":
                 app.synchro.demander(0)
                 return self._envoyer(200, {"ok": True})

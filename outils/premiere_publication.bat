@@ -1,7 +1,6 @@
 @echo off
-rem Met Muad'Dib sur GitHub la premiere fois (depot public cree sur github.com, nomme « MuadDib »).
+rem Met Muad'Dib sur GitHub la premiere fois (depot public cree sur github.com, nomme " MuadDib ").
 rem Lance-le, puis colle l'adresse du depot (https://github.com/COMPTE/MuadDib).
-chcp 65001 >nul
 cd /d "%~dp0.."
 set /p URL=Adresse du depot GitHub : 
 if not exist ".git" git init -b main
