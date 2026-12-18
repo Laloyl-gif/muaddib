@@ -20,11 +20,11 @@ import uuid
 import config
 
 FORMAT = 1
-SECTIONS = ("titres", "journal", "pal", "listes", "favoris", "objectifs", "classements")
-PRIVEES = ()                                         # sections jamais montrées aux amis (aucune pour l'instant)
+SECTIONS = ("titres", "journal", "pal", "listes", "favoris", "objectifs", "classements", "seances")
+PRIVEES = ("seances",)                               # sections jamais montrées aux amis (tes séances de lecture)
 # un livre : note, coup de cœur, état (en cours, lu, abandonné), page où tu en es, ta difficulté ressentie…
 CHAMPS_TITRE = {"note", "coeur", "lu", "etat", "page", "debut", "etiquettes", "citations", "prive", "difficulte", "format",
-                "pages", "possede", "conseils"}
+                "pages", "possede", "conseils", "musique"}
 # une lecture terminée (ou abandonnée) : dates, note, critique, format, temps passé
 CHAMPS_JOURNAL = {"cle", "date", "debut", "note", "relecture", "critique", "critique_privee", "format", "heures", "pages",
                   "prive", "coeur", "approx", "abandon", "page"}
@@ -197,6 +197,28 @@ def dechiffrer(enveloppe, phrase, pid):
 
 
 # ---------------------------------------------------------------- le stock
+def est_livre(cle):
+    return isinstance(cle, str) and cle.startswith("b:")
+
+
+def livres_seulement(doc):
+    """Ce qui n'est pas un livre (des films de Silencio arrivés par un mauvais dépôt, par exemple) ne rentre pas."""
+    if not isinstance(doc, dict):
+        return doc
+    d = dict(doc)
+    for s in ("titres", "pal"):
+        if isinstance(d.get(s), dict):
+            d[s] = {k: v for k, v in d[s].items() if est_livre(k)}
+    if isinstance(d.get("journal"), dict):
+        d["journal"] = {k: v for k, v in d["journal"].items() if not isinstance(v, dict) or v.get("x") or est_livre(v.get("cle"))}
+    if isinstance(d.get("listes"), dict):
+        d["listes"] = {k: (dict(v, items=[i for i in v.get("items") or [] if est_livre(i)]) if isinstance(v, dict) and not v.get("x") else v)
+                       for k, v in d["listes"].items()}
+    for s in [k for k in d if k not in SECTIONS and k not in ("id", "profil", "format", "maj", "prive")]:
+        d.pop(s, None)                       # sections d'une autre appli (watchlist, episodes…)
+    return d
+
+
 def _details_pal(d):
     """Les détails facultatifs d'un livre de ta pile à lire : raison, priorité, conseillé par, envie."""
     r = {"note": str(d.get("note") or "")[:120]}
@@ -263,7 +285,7 @@ class Stock:
                     if f.endswith(".json") and f[:-5] != self.pid:
                         d = lire_json(os.path.join(dossier, f))
                         if d and d.get("id"):
-                            self.amis[d["id"]] = d
+                            self.amis[d["id"]] = livres_seulement(d)
             self.version += 1
 
     def sauver(self):
@@ -296,6 +318,7 @@ class Stock:
         with self.verrou:
             if not doc or not doc.get("id") or doc["id"] == self.pid:
                 return
+            doc = livres_seulement(doc)
             self.amis[doc["id"]] = doc
             ecrire_json(os.path.join(self.dossier, "amis", f"{doc['id']}.json"), doc)
             self.version += 1
@@ -304,6 +327,7 @@ class Stock:
         with self.verrou:
             if not self.doc or not autre:
                 return False
+            autre = livres_seulement(autre)
             avant = json.dumps(self.doc, sort_keys=True)
             self.doc = fusionner(self.doc, autre)
             self.doc["id"] = self.pid
@@ -410,6 +434,8 @@ class Stock:
             champs["note"] = _note(champs["note"])
         if "difficulte" in champs:
             champs["difficulte"] = max(1, min(5, int(champs["difficulte"]))) if champs["difficulte"] else None
+        if "musique" in champs:
+            champs["musique"] = str(champs["musique"] or "").strip()[:300] or None
         self._maj_titre(trace, d["cle"], **champs)
         return "Fiche du livre"
 
@@ -608,9 +634,46 @@ class Stock:
                                              "minutes": int(d.get("minutes") or 0)})
         return f"Objectif {an}"
 
+    def _a_nettoyer(self, trace, d):
+        """Retire tout ce qui n'est pas un livre (films, séries…) : effacé aussi sur tes autres appareils."""
+        for s in ("titres", "pal"):
+            for k in [k for k, v in self.doc[s].items() if not est_livre(k) and not v.get("x")]:
+                self._supprimer(trace, s, k)
+        for k, v in list(self.doc["journal"].items()):
+            if not v.get("x") and not est_livre(v.get("cle")):
+                self._supprimer(trace, "journal", k)
+        for k, v in list(self.doc["listes"].items()):
+            if not v.get("x") and any(not est_livre(i) for i in v.get("items") or []):
+                self._poser(trace, "listes", k, dict({c: x for c, x in v.items() if c != "maj"}, items=[i for i in v["items"] if est_livre(i)]))
+        return "Films et séries retirés"
+
+    def intrus(self):
+        """Combien d'entrées ne sont pas des livres."""
+        if not self.doc:
+            return 0
+        n = sum(1 for s in ("titres", "pal") for k, v in self.doc[s].items() if not est_livre(k) and not v.get("x"))
+        return n + sum(1 for v in self.doc["journal"].values() if not v.get("x") and not est_livre(v.get("cle")))
+
+    def _a_seance(self, trace, d):
+        """Une séance de lecture chronométrée : début, durée, pages lues. La page atteinte devient ta progression."""
+        sid = str(d.get("id") or ("s" + uuid.uuid4().hex[:10]))
+        cle = d["cle"]
+        if d.get("suppr"):
+            self._supprimer(trace, "seances", sid)
+            return "Séance retirée"
+        debut = float(d.get("debut") or time.time())
+        minutes = max(0.0, min(24 * 60.0, float(d.get("minutes") or 0)))
+        p0, p1 = int(d.get("page_debut") or 0), int(d.get("page_fin") or 0)
+        self._poser(trace, "seances", sid, {"cle": cle, "debut": round(debut), "jour": time.strftime("%Y-%m-%d", time.localtime(debut)),
+                                            "heure": time.localtime(debut).tm_hour, "minutes": round(minutes, 1), "page_debut": p0, "page_fin": p1})
+        t = self.titre(cle)
+        if p1 and p1 != t.get("page") and t.get("etat") in (None, "", "en_cours"):
+            self._maj_titre(trace, cle, page=p1, etat="en_cours", debut=t.get("debut") or time.strftime("%Y-%m-%d", time.localtime(debut)))
+        return f"Séance de {round(minutes)} min"
+
     def _a_import(self, trace, d):
         """Ajoute en bloc des entrées importées (Goodreads, Babelio…) sans écraser plus récent."""
-        for s, entrees in (d.get("sections") or {}).items():
+        for s, entrees in (livres_seulement(d.get("sections") or {})).items():
             if s not in SECTIONS:
                 continue
             for k, e in entrees.items():

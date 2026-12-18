@@ -154,16 +154,19 @@ const regler = (champs, toast = "Enregistré") => S.agir("profil", { champs: { r
 async function rLecture(z) {
   const v = await S.api("/api/vitesse");
   const an = new Date().getFullYear(), obj = S.vivants(S.moi.objectifs)[String(an)] || {};
-  z.innerHTML = `<section><h2>Ta vitesse de lecture</h2><p class="muet">Sert à estimer le temps de lecture de chaque livre. ${v.source === "mesure" ? `Mesurée sur ${S.pluriel(v.n, "lecture")} où tu as noté le temps passé : ${S.fmtNote(v.v)} pages par heure.` : v.source === "reglage" ? "" : "Par défaut : 40 pages par heure (un roman courant). Note le temps passé quand tu finis un livre : Muad'Dib apprendra ta vitesse."}</p>
+  z.innerHTML = `<section><h2>Ta vitesse de lecture</h2><p class="muet">Sert à estimer le temps de lecture de chaque livre. ${v.source === "seances" ? `Mesurée sur tes ${S.pluriel(v.n, "séance")} de lecture chronométrées : ${S.fmtNote(v.v)} pages par heure.` : v.source === "mesure" ? `Mesurée sur ${S.pluriel(v.n, "lecture")} où tu as noté le temps passé : ${S.fmtNote(v.v)} pages par heure.` : v.source === "reglage" ? "" : "Par défaut : 40 pages par heure (un roman courant). Note le temps passé quand tu finis un livre : Muad'Dib apprendra ta vitesse."}</p>
       <div class="imp-l"><span>Pages par heure</span><input type="range" min="15" max="90" step="5" value="${S.reglage("vitesse", null) || v.v}" data-vitesse><b data-vitesse-v>${S.reglage("vitesse", null) || Math.round(v.v)}</b></div>
       ${S.reglage("vitesse", null) ? `<button class="lien" data-auto>Revenir à la vitesse mesurée</button>` : ""}</section>
     <section><h2>Objectif ${an}</h2><p class="muet">Un nombre de livres, ou de pages, à lire cette année. Il s'affiche sur l'accueil, avec où tu devrais en être aujourd'hui.</p>
       <div class="deux"><label class="champ-l">Livres<input class="champ" type="number" min="0" data-obj-livres value="${obj.livres || ""}" placeholder="ex. 12"></label><label class="champ-l">ou pages<input class="champ" type="number" min="0" data-obj-pages value="${obj.pages || ""}" placeholder="ex. 4000"></label></div>
-      <button class="bouton plein" data-obj>Enregistrer l'objectif</button></section>`;
+      <button class="bouton plein" data-obj>Enregistrer l'objectif</button></section>
+    <section><h2>Séances de lecture</h2><p class="muet">Le bouton « Je lis » (accueil et fiche d'un livre en cours) ouvre un écran noir avec le temps qui passe. L'écran reste allumé, et à la fin tu notes la page où tu en es. Une playlist Spotify peut se lancer toute seule : sur la fiche du livre, « Ajouter une musique ».</p>
+      <label class="case"><input type="checkbox" data-ndd ${S.reglage("seance_ndd", true) ? "checked" : ""}> Activer « Ne pas déranger » pendant la séance (téléphone Android ; la première fois, Android demande d'autoriser Muad'Dib)</label></section>`;
   const r = $("[data-vitesse]", z);
   r.oninput = () => { $("[data-vitesse-v]", z).textContent = r.value; };
   r.onchange = () => regler({ vitesse: +r.value }, "Vitesse enregistrée");
   const a = $("[data-auto]", z); if (a) a.onclick = () => regler({ vitesse: null }, "Vitesse mesurée");
+  $("[data-ndd]", z).onchange = e => regler({ seance_ndd: e.target.checked }, e.target.checked ? "Ne pas déranger pendant les séances" : "Ne pas déranger désactivé");
   $("[data-obj]", z).onclick = () => S.agir("objectif", { annee: an, livres: +$("[data-obj-livres]", z).value || 0, pages: +$("[data-obj-pages]", z).value || 0 });
 }
 function rNotes(z) {
@@ -243,7 +246,21 @@ function rDonnees(z) {
   z.innerHTML = `<section><h2>Importer tes lectures</h2><p class="muet">Une sauvegarde de Muad'Dib (le fichier .json de « Télécharger mes données », ou son CSV), un CSV exporté de <b>Goodreads</b> (My Books › Import and export › Export library) ou de <b>StoryGraph</b> (Manage account › Export), ou un tableur avec les colonnes Titre, Auteur, Note (sur 5 ou 10, ou une colonne « Note /10 »), Date de lecture, Statut (lu, en cours, à lire, abandonné). Rien n'est écrasé : ce qui est déjà là et plus récent reste.</p>
       <input type="file" accept=".csv,.json,text/csv,application/json" data-fichier><div data-tache></div></section>
     ${/Windows/i.test(navigator.userAgent) ? `<section><h2>Raccourci du bureau</h2><p class="muet">Crée le raccourci « Muad'Dib » sur le bureau et dans le menu Démarrer.</p><button class="bouton" data-raccourci>Créer le raccourci du bureau</button></section>` : ""}
+    <section><h2>Hors ligne</h2><p class="muet">Muad'Dib garde sur l'appareil les fiches, couvertures, auteurs et palmarès de tes livres (en cours, pile à lire, listes, lus) : tout s'ouvre sans réseau, dans le train ou en avion. Ça se met à jour seul une fois par jour.</p>
+      <label class="case"><input type="checkbox" data-hl ${S.reglage("hors_ligne", true) !== false ? "checked" : ""}> Tout garder pour le hors ligne</label>
+      <p class="mini discret" data-hl-etat></p><button class="bouton" data-hl-go>Préparer maintenant</button></section>
     <section><h2>Exporter</h2><p class="muet">Tout ton profil dans un fichier (lectures, notes, listes, réglages).</p><a class="bouton" href="/api/export" download="muaddib.json">Télécharger mes données</a></section>`;
+  const hlEtat = $("[data-hl-etat]", z);
+  const suivreHL = async () => {
+    const h = await S.api("/api/hors_ligne").catch(() => null);
+    if (!h || !hlEtat.isConnected) return;
+    const t = h.tache;
+    hlEtat.textContent = t && !t.fini ? `Préparation… ${t.fait} / ${t.total} livres` : t?.erreur ? t.erreur : h.t ? `Prêt : ${S.pluriel(h.n || 0, "livre")} disponible${(h.n || 0) > 1 ? "s" : ""} hors ligne (mis à jour le ${S.fmtDate(new Date(h.t * 1000).toISOString().slice(0, 10))}).` : "Pas encore préparé.";
+    if (t && !t.fini) setTimeout(suivreHL, 1500);
+  };
+  suivreHL();
+  $("[data-hl]", z).onchange = e => regler({ hors_ligne: e.target.checked }, e.target.checked ? "Hors ligne activé" : "Hors ligne désactivé");
+  $("[data-hl-go]", z).onclick = async () => { await S.post("/api/hors_ligne").catch(er => S.toast(er.message)); setTimeout(suivreHL, 400); };
   const rac = $("[data-raccourci]", z);
   if (rac) rac.onclick = async () => { try { await S.post("/api/raccourci"); S.toast("Raccourci créé sur le bureau et dans le menu Démarrer"); } catch (er) { S.toast(er.message); } };
   $("[data-fichier]", z).onchange = async e => {

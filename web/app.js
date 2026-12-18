@@ -29,10 +29,18 @@ S.dansPal = cle => !!(S.moi?.pal?.[cle] && !S.moi.pal[cle].x);
 S.info = cle => S.base.livres[cle] || S.memo["m:" + cle] || null;
 S.retenir = m => { if (m?.k && !S.base.livres[m.k]) S.memo["m:" + m.k] = m; return m?.k; };
 
+// seulement des livres (clés « b:… ») : ce qui viendrait d'ailleurs (films de Silencio…) n'est jamais affiché
+function livresSeulement(d) {
+  if (!d) return d;
+  for (const s of ["titres", "pal"]) if (d[s]) for (const k of Object.keys(d[s])) if (!k.startsWith("b:")) delete d[s][k];
+  if (d.journal) for (const [k, e] of Object.entries(d.journal)) if (e && !e.x && !String(e.cle || "").startsWith("b:")) delete d.journal[k];
+  return d;
+}
 async function chargerEtat() {
   const e = await S.api("/api/etat" + (S.etat?.amis_sig ? "?amis_sig=" + S.etat.amis_sig : ""));
   if (e.amis_inchanges) e.amis = S.amis;
-  S.etat = e; S.moi = e.profil; S.amis = e.amis || {}; S.version = e.version;
+  S.etat = e; S.moi = livresSeulement(e.profil); S.amis = e.amis || {}; S.version = e.version;
+  Object.values(S.amis).forEach(livresSeulement);
   return e;
 }
 S.chargerBase = async () => {
@@ -248,6 +256,7 @@ S.demarrer = async () => {
   if (S.moi) await S.chargerBase().catch(() => {});
   await S.rafraichir(false);
   majSync();
+  if (S.moi) document.dispatchEvent(new Event("md-pret"));
   setTimeout(suivre, 7000);
 };
 document.addEventListener("DOMContentLoaded", () => S.demarrer());

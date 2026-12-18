@@ -136,6 +136,7 @@ public class MainActivity extends Activity {
         });
         // exports (fichiers .csv / .json) : ouverts par le navigateur du téléphone, qui les enregistre
         web.setDownloadListener((url, agent, disposition, type, taille) -> ouvrirAilleurs(url));
+        web.addJavascriptInterface(new Seance(), "MuadDibAndroid");
         web.setVisibility(View.INVISIBLE);
         racine.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -383,5 +384,81 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (web.getVisibility() == View.VISIBLE && web.canGoBack()) web.goBack();
         else moveTaskToBack(true);
+    }
+
+    /** La séance de lecture (appelée par la page) : écran allumé et sombre, « Ne pas déranger », musique Spotify. */
+    class Seance {
+        private int filtreAvant = -1;
+
+        @android.webkit.JavascriptInterface
+        public void ecran(boolean allume) {
+            ui.post(() -> {
+                android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+                if (allume) {
+                    getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    lp.screenBrightness = 0.02f;
+                } else {
+                    getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    lp.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                }
+                getWindow().setAttributes(lp);
+            });
+        }
+
+        /** « ok », ou « permission » (Android demande d'autoriser Muad'Dib une fois : l'écran des réglages s'ouvre). */
+        @android.webkit.JavascriptInterface
+        public String nePasDeranger(boolean actif) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return "indisponible";
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return "indisponible";
+            if (!nm.isNotificationPolicyAccessGranted()) {
+                if (actif) {
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
+                    } catch (Exception e) { return "indisponible"; }
+                }
+                return "permission";
+            }
+            try {
+                if (actif) {
+                    filtreAvant = nm.getCurrentInterruptionFilter();
+                    nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY);
+                } else if (filtreAvant > 0) {
+                    nm.setInterruptionFilter(filtreAvant);
+                    filtreAvant = -1;
+                }
+                return "ok";
+            } catch (Exception e) { return "indisponible"; }
+        }
+
+        /** Ouvre la playlist dans Spotify, lance la lecture, puis revient sur Muad'Dib (écran noir). */
+        @android.webkit.JavascriptInterface
+        public String musique(String uri) {
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(uri));
+                i.setPackage("com.spotify.music");
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                i.putExtra(Intent.EXTRA_REFERRER, Uri.parse("android-app://" + getPackageName()));
+                startActivity(i);
+            } catch (Exception e) {
+                ouvrirAilleurs(uri.startsWith("spotify:") ? "https://open.spotify.com/" + uri.substring(8).replace(":", "/") : uri);
+                return "web";
+            }
+            ui.postDelayed(() -> {
+                android.media.AudioManager am = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (am != null && !am.isMusicActive()) {
+                    am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PLAY));
+                    am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_MEDIA_PLAY));
+                }
+            }, 3000);
+            ui.postDelayed(() -> {
+                try {
+                    Intent r = new Intent(MainActivity.this, MainActivity.class);
+                    r.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(r);
+                } catch (Exception e) { /* l'utilisateur revient lui-même */ }
+            }, 4500);
+            return "spotify";
+        }
     }
 }

@@ -8,9 +8,13 @@ import json
 import mimetypes
 import os
 import re
+import shutil
+import subprocess
+import sys
 import threading
 import time
 import urllib.parse
+import webbrowser
 from http.server import BaseHTTPRequestHandler
 
 import cercle
@@ -50,6 +54,30 @@ def _gzip_memo(corps, _memo={}):
 
 DOSSIER_COUV = os.path.join(config.CACHE, "couvertures")
 _couv_compte = [0]
+
+
+def ouvrir_musique(uri):
+    """Ouvre un lien Spotify dans l'application de l'ordinateur (sinon dans le navigateur)."""
+    if not re.fullmatch(r"spotify:(playlist|album|artist|show|track|episode):[A-Za-z0-9]{10,40}", uri or ""):
+        raise ValueError("Ce lien Spotify n'est pas reconnu.")
+    if App.est_android():
+        return "android"
+    if os.environ.get("MUADDIB_SANS_NAVIGATEUR"):          # tests : rien ne s'ouvre
+        return "spotify"
+    web = "https://open.spotify.com/" + uri[8:].replace(":", "/")
+    try:
+        if sys.platform.startswith("win"):
+            os.startfile(uri)  # noqa: S606 - l'application Spotify reçoit le lien
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", uri])
+        elif shutil.which("spotify") or shutil.which("xdg-open"):
+            subprocess.Popen(["xdg-open", uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            webbrowser.open(web)
+        return "spotify"
+    except OSError:
+        webbrowser.open(web)
+        return "web"
 
 
 def couverture(cv, taille):
@@ -120,6 +148,11 @@ class App:
         livres.poser_cle_hardcover(self.stock.appareil.get("hardcover") or "")
 
     def demarrer(self):
+        if self.stock.doc and self.stock.intrus():          # des films de Silencio arrivés par erreur : on les retire
+            try:
+                self.stock.action("nettoyer", {"silencieux": True})
+            except Exception:  # noqa: BLE001
+                pass
         self.synchro.demarrer()
         threading.Thread(target=self._entretien, daemon=True).start()
 
@@ -131,8 +164,69 @@ class App:
                 self.assurer_fiches()
             except Exception:  # noqa: BLE001
                 pass
+            # le mode hors ligne : une fois par jour, tout ce qui manque pour lire tes livres sans réseau
+            if tour % 30 == 2 and self.reglage_hors_ligne() and time.time() - self.stock.appareil.get("hors_ligne_t", 0) > 20 * 3600:
+                try:
+                    self.preparer_hors_ligne("auto")
+                except Exception:  # noqa: BLE001
+                    pass
             tour += 1
             time.sleep(60)
+
+    def reglage_hors_ligne(self):
+        regl = ((self.stock.doc or {}).get("profil") or {}).get("reglages") or {}
+        return regl.get("hors_ligne", True) is not False
+
+    def cles_hors_ligne(self):
+        """Tes livres d'abord : en cours, pile à lire, listes, puis tout ce que tu as lu."""
+        doc = self.stock.doc or {}
+        titres = _vivants(doc.get("titres"))
+        cours = [c for c, t in titres.items() if t.get("etat") == "en_cours"]
+        pal = sorted(_vivants(doc.get("pal")), key=lambda c: -(_vivants(doc.get("pal"))[c].get("t") or 0))
+        listes = [c for l in _vivants(doc.get("listes")).values() for c in (l.get("items") or [])]
+        vus, ordre = set(), []
+        for c in cours + pal + listes + sorted(titres) + self.cles_utiles(amis=False):
+            if c and c.startswith("b:") and c not in vus:
+                vus.add(c)
+                ordre.append(c)
+        return ordre
+
+    def preparer_hors_ligne(self, tid="hors_ligne"):
+        """Garde sur l'appareil les fiches, couvertures, auteurs et palmarès de tes livres."""
+        if (self.taches.get("hors_ligne") or {}).get("fini") is False:
+            return "hors_ligne"
+        cles = self.cles_hors_ligne()
+        t = self.taches["hors_ligne"] = {"fait": 0, "total": len(cles), "fini": False, "erreur": "", "couv": 0}
+        prioritaires = set(cles[:300])
+        try:
+            for c in cles:
+                try:
+                    m = livres.fiche(c)
+                    for taille in ("M", "L") if c in prioritaires else ("M",):
+                        for cv in {m.get("cvfr"), m.get("cv")} - {None}:
+                            if couverture(str(cv), taille):
+                                t["couv"] += 1
+                    for aid in (m.get("aid") or [])[:1]:
+                        livres.auteur_court(aid)
+                    if c in prioritaires:
+                        self.prix_livre(c)
+                except HorsLigne:
+                    t["erreur"] = "Pas de connexion : je reprendrai plus tard."
+                    break
+                except Exception:  # noqa: BLE001
+                    pass
+                t["fait"] += 1
+            else:
+                self.stock.appareil["hors_ligne_t"] = time.time()
+                self.stock.appareil["hors_ligne_n"] = len(cles)
+                try:
+                    self.stock.sauver_appareil()
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            t["fini"] = True
+            self.stock.version += 1
+        return "hors_ligne"
 
     @staticmethod
     def est_android():
@@ -235,6 +329,8 @@ class App:
 
     # ---- modifications
     def action(self, corps):
+        if corps.get("type") != "nettoyer" and self.stock.intrus():
+            self.stock.action("nettoyer", {"silencieux": True})
         res = self.stock.action(corps.get("type"), corps.get("d") or {})
         cle = (corps.get("d") or {}).get("cle")
         if cle and cle.startswith("b:"):
@@ -279,6 +375,8 @@ class App:
                 v = v.strip()
                 if k == "depot":
                     v = re.sub(r"^https?://github\.com/", "", v).strip("/").removesuffix(".git")
+                    if "silencio" in v.lower():
+                        raise ValueError("Ce dépôt est celui de Silencio. Pour Muad'Dib, mets le dépôt MuadDib (par exemple Laloyl-gif/MuadDib).")
                 if k in ("jeton", "phrase") and v == "••••":
                     continue
                 g[k] = v
@@ -339,7 +437,8 @@ class App:
         diff = livres.difficulte(m, notes_diff)
         vitesse = self.vitesse()
         pages = moi.get("pages") or m.get("pgfr") or m.get("pg")
-        return {"m": m, "amis": amis, "diff": dict(diff, niveau=livres.niveau(diff["v"])), "vitesse": vitesse,
+        seances = sorted([dict(x, id=k) for k, x in _vivants(doc.get("seances")).items() if x.get("cle") == cle], key=lambda x: x.get("debut", 0))
+        return {"m": m, "amis": amis, "diff": dict(diff, niveau=livres.niveau(diff["v"])), "vitesse": vitesse, "seances": seances,
                 "minutes": livres.temps_lecture(pages, vitesse["v"], diff["v"]), "pages": pages,
                 "lectures": sorted([dict(e, id=k) for k, e in _vivants(doc.get("journal")).items() if e.get("cle") == cle],
                                    key=lambda e: e.get("date") or "")}
@@ -350,6 +449,17 @@ class App:
         regl = (doc.get("profil") or {}).get("reglages") or {}
         if regl.get("vitesse"):
             return {"v": float(regl["vitesse"]), "source": "reglage"}
+        # les séances chronométrées d'abord : le temps réel et les pages réellement lues
+        pages_s = minutes_s = 0
+        nb_s = 0
+        for x in _vivants(doc.get("seances")).values():
+            dp = (x.get("page_fin") or 0) - (x.get("page_debut") or 0)
+            if dp > 0 and (x.get("minutes") or 0) >= 3:
+                pages_s += dp
+                minutes_s += x["minutes"]
+                nb_s += 1
+        if nb_s >= 3 and minutes_s >= 30:
+            return {"v": round(pages_s / (minutes_s / 60), 1), "source": "seances", "n": nb_s}
         mesures = []
         for e in _vivants(doc.get("journal")).values():
             if e.get("heures") and not e.get("abandon"):
@@ -824,6 +934,10 @@ def fabriquer_handler(app):
                 return self._envoyer(200, {"cle": livres.resoudre(q.get("t", ""), q.get("a", ""))})
             if r == "vitesse":
                 return self._envoyer(200, app.vitesse())
+            if r == "hors_ligne":
+                a = app.stock.appareil
+                return self._envoyer(200, {"t": a.get("hors_ligne_t"), "n": a.get("hors_ligne_n"), "actif": app.reglage_hors_ligne(),
+                                           "tache": app.taches.get("hors_ligne")})
             if r == "invitation":
                 try:
                     return self._envoyer(200, cercle.invitation(app))
@@ -836,7 +950,7 @@ def fabriquer_handler(app):
             m = re.fullmatch(r"tache/(\w+)", r)
             if m:
                 t = app.taches.get(m.group(1))
-                return self._envoyer(200 if t else 404, dict(t, non_trouves=t["non_trouves"][:200]) if t else {})
+                return self._envoyer(200 if t else 404, dict(t, non_trouves=t.get("non_trouves", [])[:200]) if t else {})
             if r == "github/versions":
                 return self._envoyer(200, {"r": app.synchro.versions()})
             if r == "export":
@@ -874,6 +988,11 @@ def fabriquer_handler(app):
                 return self._envoyer(200, app.reglages(self._json()))
             if r == "raccourci":
                 return self._envoyer(200, app.creer_raccourci())
+            if r == "hors_ligne":
+                threading.Thread(target=app.preparer_hors_ligne, daemon=True).start()
+                return self._envoyer(200, {"tache": "hors_ligne"})
+            if r == "musique":                    # sur PC : ouvre la playlist dans l'application Spotify
+                return self._envoyer(200, {"r": ouvrir_musique(self._json().get("uri", ""))})
             if r == "sync":
                 app.synchro.demander(0)
                 return self._envoyer(200, {"ok": True})

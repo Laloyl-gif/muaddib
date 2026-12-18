@@ -149,6 +149,9 @@ class Synchro:
         """Lit les profils des amis, fusionne les modifications de tes autres appareils, puis envoie les tiennes."""
         if not self.active:
             return False
+        if "silencio" in (self.reglages.get("depot") or "").lower():
+            self.etat["erreur"] = "ce dépôt est celui de Silencio : dans Réglages › Compte et amis, mets Laloyl-gif/MuadDib"
+            return False
         with self.verrou:
             self.etat.update(en_cours=True, erreur="")
             try:

@@ -88,12 +88,14 @@ P.accueil = async vue => {
       <p class="muet">${cours.length ? `${S.pluriel(cours.length, "livre")} en cours` : "Aucun livre en cours"} · ${S.pluriel(cetteAnnee.length, "livre")} lu${cetteAnnee.length > 1 ? "s" : ""} en ${annee()}${pagesAn ? `, ${S.fmtNombre(pagesAn)} pages` : ""}</p></header>
     ${cours.length ? `<section><div class="section-titre"><h2>En cours</h2></div><div class="en-cours">${cours.map(carteEnCours).join("")}</div></section>` : ""}
     ${objectif(obj, cetteAnnee.length, pagesAn)}
+    ${(() => { const mo = new Date().getMonth(), a = mo === 0 ? annee() - 1 : annee(); const n = lus.filter(e => (e.date || "").startsWith(String(a))).length; return (mo === 11 || mo === 0) && n ? `<a class="bilan-bandeau" href="#/bilan?an=${a}"><b>Ton bilan ${a}</b><span class="muet">${S.pluriel(n, "livre")}, ton livre de l'année et le mur de tes couvertures</span></a>` : ""; })()}
     <div data-pal-ideale></div>
     <div data-decouvrir>${S.chargement("Je cherche des livres pour toi…")}</div>
     <div data-amis-lisent></div>
     ${!lus.length && !cours.length ? `<section class="carte premier"><h2>Pour commencer</h2><p>Cherche un livre que tu as aimé et note-le : plus tu notes, plus les suggestions te ressemblent. Tu peux aussi importer tes lectures depuis Goodreads, StoryGraph ou un tableur (Réglages › Données).</p>
       <div class="boutons gauche"><button class="bouton plein" data-ouvrir-recherche>Chercher un livre</button><a class="bouton" href="#/reglages?o=donnees">Importer</a></div></section>` : ""}`;
   $$("[data-progresser]", vue).forEach(b => b.onclick = e => { e.preventDefault(); S.formProgression(b.dataset.progresser); });
+  $$("[data-lire]", vue).forEach(b => b.onclick = e => { e.preventDefault(); S.lancerSeance(b.dataset.lire); });
   // la prochaine lecture idéale : dans ta pile, la mieux prédite
   if (pal.length) {
     await S.chargerPreds(pal);
@@ -133,7 +135,7 @@ function carteEnCours(t) {
   return `<a class="carte-cours" href="#/livre/${t.cle}">${S.couverture(m)}<span class="cc-corps"><b>${esc(S.titre(m))}</b><span class="muet">${esc(S.auteurs(m))}</span>
     <i class="progres"><u style="width:${pct || 0}%"></u></i>
     <small>${total ? `Page ${p} sur ${total} · ${pct} %` : `Page ${p}`}${reste != null && pct < 100 ? ` · fini dans ${S.pluriel(reste, "jour")} à ce rythme` : ""}</small>
-    <button class="bouton petit" data-progresser="${t.cle}">J'en suis où</button></span></a>`;
+    <span class="boutons gauche"><button class="bouton petit plein" data-lire="${t.cle}">Je lis</button><button class="bouton petit" data-progresser="${t.cle}">J'en suis où</button></span></span></a>`;
 }
 function objectif(o, n, pages) {
   if (!o || !(o.livres || o.pages)) return `<p class="mini discret objectif-vide"><a href="#/reglages?o=lecture" class="lien">Te fixer un objectif pour ${annee()}</a></p>`;
@@ -195,7 +197,7 @@ function dessinerLivre(vue, cle, d) {
     <div class="lv-actions">
       ${cours ? `<div class="lv-cours"><div class="flex"><b>En cours</b><span class="muet">${total ? `page ${p} sur ${total} · ${Math.round(100 * p / total)} %` : `page ${p}`}</span></div>
           <i class="progres"><u style="width:${total ? Math.min(100, 100 * p / total) : 0}%"></u></i>
-          <div class="boutons gauche"><button class="bouton plein" data-progression>J'en suis où</button><button class="bouton" data-terminer>J'ai fini</button><button class="bouton" data-abandon>J'arrête</button></div></div>`
+          <div class="boutons gauche"><button class="bouton plein" data-seance>Je lis</button><button class="bouton" data-progression>J'en suis où</button><button class="bouton" data-terminer>J'ai fini</button><button class="bouton" data-abandon>J'arrête</button></div></div>`
         : `<button class="bouton plein" data-commencer>${t.lu ? "Le relire" : "Je commence"}</button>`}
       ${!cours ? `<button class="bouton" data-terminer>${t.lu ? "Ajouter une lecture" : "Je l'ai lu"}</button>` : ""}
       ${!t.lu && !cours ? `<button class="bouton${pal ? " actif" : ""}" data-pal>${pal ? "Dans ta pile à lire" : "Pile à lire"}</button>` : ""}
@@ -205,6 +207,7 @@ function dessinerLivre(vue, cle, d) {
     <div class="lv-boutons">
       <button data-resume ${desc ? "" : "disabled"}>Résumé</button>
       <button data-palmares hidden>Palmarès</button>
+      <button data-musique class="${t.musique ? "actif" : ""}" title="Une playlist Spotify qui se lance au début de chaque séance">${t.musique ? "Musique de lecture" : "Ajouter une musique"}</button>
       <button data-envie class="${envie ? "actif" : ""}" title="Les livres qui ressemblent à celui-ci montent dans tes notes prédites">${envie ? "Tu cherches des livres dans ce genre" : "Je cherche des livres dans ce genre"}</button>
     </div>
     ${desc ? `<section class="lv-section"><p class="lv-desc">${esc(desc.slice(0, 420))}${desc.length > 420 ? "…" : ""}</p>${!m.desc_fr && desc ? `<p class="mini discret">Résumé en anglais (pas de résumé français trouvé).</p>` : ""}</section>` : ""}
@@ -213,6 +216,7 @@ function dessinerLivre(vue, cle, d) {
         ${e.note != null ? `<b class="note">${S.fmtNote(e.note)}</b>` : ""}<button class="lien" data-modif="${e.id}">Modifier</button>${e.critique ? `<p class="critique">${esc(e.critique)}</p>` : ""}</div>`).join("")}</div>
         <div class="flex lv-moi">${t.note != null ? `<span>Ta note : <b>${S.fmtNote(t.note)}</b></span>` : ""}<label class="mini">Difficulté ressentie <select class="champ petit" data-diff><option value="">–</option>${[1, 2, 3, 4, 5].map(i => `<option value="${i}" ${t.difficulte == i ? "selected" : ""}>${i} · ${S.niveauDiff(i)}</option>`).join("")}</select></label>
         <button class="lien danger" data-retirer>Retirer de mes livres</button></div></section>` : ""}
+    ${S.blocTempsLivre(cle, d.seances || [])}
     ${d.amis.length ? `<section class="lv-section"><h2>Tes amis</h2><div class="lignes">${d.amis.map(a => `<div class="ami-l">${S.avatar(a.pid, a.nom, 30)}<span><b>${esc(a.nom)}</b> <small class="muet">${a.etat === "en_cours" ? `le lit${a.page ? ` (page ${a.page})` : ""}` : a.etat === "abandon" ? "a abandonné" : a.pal ? "veut le lire" : a.note != null || a.etat === "lu" ? "l'a lu" : ""}${a.coeur ? " · coup de cœur" : ""}</small>
         ${a.critiques.map(c => `<p class="critique">${esc(c.texte)}</p>`).join("")}</span>${a.note != null ? `<b class="note">${S.fmtNote(a.note)}</b>` : ""}</div>`).join("")}</div></section>` : ""}
     <div data-auteur-livres></div>
@@ -227,6 +231,8 @@ function dessinerLivre(vue, cle, d) {
   const on = (s, f) => { const b = $(s, vue); if (b) b.onclick = f; };
   on("[data-commencer]", () => S.commencer(cle));
   on("[data-progression]", () => S.formProgression(cle));
+  on("[data-seance]", () => S.lancerSeance(cle));
+  on("[data-musique]", () => S.formMusique(cle));
   $$("[data-terminer]", vue).forEach(b => b.onclick = () => S.formTerminer(cle));
   on("[data-abandon]", () => S.formAbandon(cle));
   on("[data-pal]", () => S.agir("pal", { cle, val: !pal }));

@@ -10,6 +10,11 @@ function donnees(an) {
   const lectures = S.lectures();
   const rangs = [];
   const vus = new Set();
+  const parLivre = {};
+  for (const x of S.seances()) { const p = parLivre[x.cle] = parLivre[x.cle] || { min: 0, pages: 0 }; p.min += x.minutes || 0; p.pages += Math.max(0, (x.page_fin || 0) - (x.page_debut || 0)); }
+  const vit = S.reglage("vitesse", null) || 40;
+  // le temps d'un livre : les séances chronométrées, plus une estimation pour les pages lues sans chrono
+  const minutesDe = (cle, pages, heures) => heures ? heures * 60 : parLivre[cle] ? parLivre[cle].min + Math.max(0, pages - parLivre[cle].pages) / vit * 60 : pages ? pages / vit * 60 : 0;
   for (const e of lectures) {
     if (e.abandon) continue;
     if (an && !(e.date || "").startsWith(an)) continue;
@@ -18,14 +23,14 @@ function donnees(an) {
     const pages = e.pages || t.pages || m.pgfr || m.pg || 0;
     const diff = t.difficulte || m.diff || null;
     rangs.push({ cle: e.cle, m, t, e, pages, note: e.note ?? t.note, date: e.date || "", jours: S.jours(e.debut, e.date), relu: !!e.relecture, premier: !vus.has(e.cle),
-      minutes: e.heures ? e.heures * 60 : pages ? pages / (S.reglage("vitesse", null) || 40) * 60 : 0, diff });
+      minutes: minutesDe(e.cle, pages, e.heures), mesure: !!(e.heures || parLivre[e.cle]), diff });
     vus.add(e.cle);
   }
   // les livres marqués lus sans lecture datée
   if (!an) for (const [c, t] of Object.entries(titres)) if ((t.lu || t.etat === "lu") && !vus.has(c)) {
     const m = S.info(c) || {};
     const pages = t.pages || m.pgfr || m.pg || 0;
-    rangs.push({ cle: c, m, t, e: {}, pages, note: t.note, date: "", jours: null, relu: false, premier: true, minutes: pages / 40 * 60, diff: t.difficulte || m.diff || null });
+    rangs.push({ cle: c, m, t, e: {}, pages, note: t.note, date: "", jours: null, relu: false, premier: true, minutes: minutesDe(c, pages), diff: t.difficulte || m.diff || null });
   }
   return { rangs, abandons: lectures.filter(e => e.abandon && (!an || (e.date || "").startsWith(an))) };
 }
@@ -54,15 +59,17 @@ P.stats = async (vue, args, params) => {
   const ecarts = rangs.filter(r => r.note != null && r.m.np).map(r => r.note - r.m.np);
   vue.innerHTML = `<header class="entete"><h1>Stats</h1></header>
     <div class="onglets"><a href="#/stats" class="${!an ? "actif" : ""}">Toujours</a>${annees.map(a => `<a href="#/stats?an=${a}" class="${a === an ? "actif" : ""}">${a}</a>`).join("")}</div>
-    ${!rangs.length ? S.vide(an ? `Aucune lecture terminée en ${an}.` : "Pas encore de lecture terminée : tes stats apparaîtront ici.") : `
+    ${!rangs.length ? S.vide(an ? `Aucune lecture terminée en ${an}.` : "Pas encore de lecture terminée : tes stats apparaîtront ici.") + blocTemps(an) : `
     <div class="tuiles">
       <div class="tuile"><b>${S.fmtNombre(rangs.length)}</b><span>livres</span></div>
       <div class="tuile"><b>${S.fmtNombre(pages)}</b><span>pages</span></div>
-      <div class="tuile"><b>${S.fmtNombre(Math.round(minutes / 60))} h</b><span>de lecture (estimées)</span></div>
+      <div class="tuile"><b>${S.fmtNombre(Math.round(minutes / 60))} h</b><span>de lecture${rangs.every(r => r.mesure) ? "" : " (en partie estimées)"}</span></div>
       <div class="tuile"><b>${notes.length ? S.fmtNote(moyenne(notes)) : "–"}</b><span>note moyenne</span></div>
       <div class="tuile"><b>${duree ? S.fmtNombre(Math.round(duree)) : "–"}</b><span>jours par livre</span></div>
       <div class="tuile"><b>${S.fmtNombre(abandons.length)}</b><span>abandon${abandons.length > 1 ? "s" : ""}</span></div>
     </div>
+    ${an ? `<p class="bilan-lien"><a class="bouton" href="#/bilan?an=${an}">Le bilan de ${an}</a></p>` : ""}
+    ${blocTemps(an)}
     ${an ? `<section class="carte"><h2>Mois par mois</h2>${colonnes(S.MOIS.map((mo, i) => { const l = rangs.filter(r => r.date.slice(5, 7) === String(i + 1).padStart(2, "0")); return { lib: mo.slice(0, 3), v: l.length, titre: `${mo} : ${S.pluriel(l.length, "livre")}, ${S.fmtNombre(l.reduce((s, r) => s + r.pages, 0))} pages` }; }))}</section>`
       : annees.length > 1 ? `<section class="carte"><h2>Année par année</h2>${colonnes([...annees].reverse().map(a => { const l = rangs.filter(r => r.date.startsWith(a)); return { lib: a, v: l.length, titre: `${a} : ${S.pluriel(l.length, "livre")}, ${S.fmtNombre(l.reduce((s, r) => s + r.pages, 0))} pages` }; }))}</section>` : ""}
     <section class="carte"><h2>Années de parution</h2><p class="mini discret">Touche une année pour voir les livres écrits cette année-là.</p><div data-frise></div></section>
@@ -79,6 +86,34 @@ P.stats = async (vue, args, params) => {
     <section class="carte"><h2>Tes mieux notés${an ? " de " + an : ""}</h2><div class="lignes">${[...rangs].filter(r => r.note != null).sort((a, b) => b.note - a.note).slice(0, 10).map(r => S.ligne(r.cle, { droite: `<span class="badge moi">${S.fmtNote(r.note)}</span>` })).join("")}</div></section>`}`;
   if (rangs.length) frise($("[data-frise]", vue), rangs);
 };
+// le temps de lecture mesuré par les séances : jour par jour, semaine par semaine, et le moment de la journée
+function blocTemps(an) {
+  const l = S.seances().filter(x => !an || (x.jour || "").startsWith(an));
+  if (!l.length) return "";
+  const total = l.reduce((s, x) => s + (x.minutes || 0), 0);
+  const jour = d => d.toISOString().slice(0, 10);
+  const parJour = {};
+  for (const x of l) parJour[x.jour] = (parJour[x.jour] || 0) + (x.minutes || 0);
+  const fin = an && an !== String(new Date().getFullYear()) ? new Date(+an, 11, 31, 12) : new Date();
+  const jours = [...Array(14)].map((_, i) => { const d = new Date(fin); d.setDate(d.getDate() - 13 + i); return d; });
+  const lundi = d => { const x = new Date(d); x.setHours(12); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
+  const semaines = [...Array(12)].map((_, i) => { const d = lundi(fin); d.setDate(d.getDate() - 7 * (11 - i)); return d; });
+  const minSemaine = d => { let s = 0; for (let i = 0; i < 7; i++) { const x = new Date(d); x.setDate(x.getDate() + i); s += parJour[jour(x)] || 0; } return s; };
+  const moments = [["Le matin", 5, 12], ["L'après-midi", 12, 18], ["Le soir", 18, 23], ["La nuit", 23, 29]];
+  const parMoment = moments.map(([lib, a, b]) => ({ lib, v: Math.round(l.filter(x => { const h = x.heure < 5 ? x.heure + 24 : x.heure; return h >= a && h < b; }).reduce((s, x) => s + x.minutes, 0)) }));
+  const meilleur = [...parMoment].sort((a, b) => b.v - a.v)[0];
+  const pages = l.reduce((s, x) => s + Math.max(0, (x.page_fin || 0) - (x.page_debut || 0)), 0);
+  const actifs = Object.keys(parJour).length;
+  return `<section class="carte"><h2>Ton temps de lecture</h2>
+    <p class="muet">${S.dureeExacte(total)} en ${S.pluriel(l.length, "séance")}, sur ${S.pluriel(actifs, "jour")}${pages && total >= 10 ? ` · ${S.fmtNombre(Math.round(pages / (total / 60)))} pages par heure` : ""} · ${S.dureeExacte(total / l.length)} par séance en moyenne</p>
+    <div class="deux-cartes plat">
+      <div><h3 class="mini muet">Les 14 derniers jours</h3>${colonnes(jours.map(d => { const v = Math.round(parJour[jour(d)] || 0); return { lib: S.JOURS_COURTS[d.getDay()], v, txt: v ? `${v}` : "", titre: `${S.fmtDate(jour(d))} : ${v ? S.dureeExacte(v) : "pas de lecture"}` }; }), { serre: true })}</div>
+      <div><h3 class="mini muet">Les 12 dernières semaines</h3>${colonnes(semaines.map((d, i) => { const v = Math.round(minSemaine(d)); return { lib: i % 3 === 2 ? `${d.getDate()}/${d.getMonth() + 1}` : "", v, txt: v ? (v >= 60 ? `${Math.round(v / 60)} h` : `${v}`) : "", titre: `Semaine du ${S.fmtDate(jour(d))} : ${v ? S.dureeExacte(v) : "pas de lecture"}` }; }), { serre: true })}</div>
+    </div>
+    <h3 class="mini muet">Ton moment pour lire</h3>${barres(parMoment.map(x => ({ ...x, txt: x.v ? S.dureeExacte(x.v) : "–" })))}
+    ${meilleur.v ? `<p class="mini discret">C'est ${meilleur.lib.toLowerCase()} que tu lis le plus.</p>` : ""}</section>`;
+}
+S.JOURS_COURTS = ["di", "lu", "ma", "me", "je", "ve", "sa"];
 function blocGenres(rangs) {
   const par = {};
   for (const r of rangs) for (const g of r.m.g || []) (par[g] = par[g] || []).push(r);

@@ -19,6 +19,7 @@ import livres  # noqa: E402
 import prediction  # noqa: E402
 import prix  # noqa: E402
 import serveur  # noqa: E402
+import stockage  # noqa: E402
 from stockage import Stock, fusionner, separer  # noqa: E402
 
 N = [0]
@@ -77,6 +78,16 @@ st.action("liste_item", {"id": "l1", "cle": "b:OL1006W"})
 verifier(st.doc["listes"]["l1"]["items"] == ["b:OL1001W", "b:OL1006W"], "listes")
 st.action("objectif", {"annee": 2026, "livres": 12})
 verifier(st.doc["objectifs"]["2026"]["livres"] == 12, "objectif annuel")
+# des films de Silencio arrivés par erreur (mauvais dépôt) : refusés à l'entrée, retirés s'ils sont déjà là
+st.integrer({"id": "etienne", "titres": {"m:603": {"note": 9, "lu": True, "maj": time.time()}}, "journal": {"jx": {"cle": "m:603", "date": "2026-01-01", "maj": time.time()}},
+             "watchlist": {"m:1": {"maj": time.time()}}})
+verifier("m:603" not in st.doc["titres"] and "jx" not in st.doc["journal"] and "watchlist" not in st.doc, "films refusés à la fusion")
+st.doc["titres"]["m:550"] = {"note": 8, "lu": True, "maj": 1.0}
+st.doc["journal"]["jy"] = {"cle": "m:550", "date": "2025-01-01", "maj": 1.0}
+st.doc["listes"]["l1"]["items"].append("m:550")
+verifier(st.intrus() == 2, "films repérés")
+st.action("nettoyer", {})
+verifier(st.intrus() == 0 and st.doc["titres"]["m:550"].get("x") and st.doc["journal"]["jy"].get("x") and "m:550" not in st.doc["listes"]["l1"]["items"], "films retirés (et effacés ailleurs)")
 pub, priv = separer(st.doc)
 verifier(fusionner(pub, priv)["titres"]["b:OL1009W"]["note"] == 9, "fusion public + privé")
 
@@ -136,5 +147,33 @@ verifier(t["trouves"] == 2 and t["non_trouves"] == ["Livre Inexistant (Personne)
 verifier(app.stock.titre("b:OL1017W")["note"] == 8 and "b:OL1024W" in app.stock.doc["pal"], "import : note sur 10 et PAL")
 oct_ = serveur.couverture("10001", "M")
 verifier(oct_ and oct_[:2] == b"\xff\xd8" and serveur.couverture("10024", "M") is None, "couvertures gardées, absentes signalées")
+# séances de lecture : temps réel, pages lues, la page atteinte devient la progression, et la vitesse en découle
+app.stock.action("commencer", {"cle": "b:OL1022W"})
+t0 = time.time() - 3 * 86400
+for i, (a_, b_) in enumerate([(0, 30), (30, 62), (62, 90)]):
+    app.stock.action("seance", {"cle": "b:OL1022W", "debut": t0 + i * 86400, "minutes": 40, "page_debut": a_, "page_fin": b_})
+se = [x for x in app.stock.doc["seances"].values() if not x.get("x")]
+verifier(len(se) == 3 and app.stock.titre("b:OL1022W")["page"] == 90 and se[0]["minutes"] == 40, ("séances", se, app.stock.titre("b:OL1022W")))
+v = app.vitesse()
+verifier(v.get("source") == "seances" and 40 < v["v"] < 50 or v.get("source") == "reglage", ("vitesse mesurée sur les séances", v))
+fl = app.livre("b:OL1022W")
+verifier(len(fl["seances"]) == 3 and fl["seances"][0]["page_fin"] == 30, "séances sur la fiche")
+pub_, priv_ = stockage.separer(app.stock.doc)
+verifier(not pub_["seances"] and len(priv_["seances"]) == 3, "séances privées (jamais montrées aux amis)")
+sid = next(k for k, x in app.stock.doc["seances"].items() if x.get("page_fin") == 90)
+app.stock.action("seance", {"id": sid, "suppr": True, "cle": ""})
+verifier(len(app.livre("b:OL1022W")["seances"]) == 2, "retirer une séance")
+app.stock.action("titre", {"cle": "b:OL1022W", "champs": {"musique": " https://open.spotify.com/playlist/37i9dQZF1DX4sWSpwq3LiO?si=1 "}})
+verifier(app.stock.titre("b:OL1022W")["musique"].startswith("https://open.spotify.com/playlist/"), "musique d'un livre")
+try:
+    serveur.ouvrir_musique("javascript:alert(1)")
+    verifier(False, "lien musique refusé")
+except ValueError:
+    verifier(True, "lien musique refusé")
+# mode hors ligne : fiches et couvertures de tes livres gardées sur l'appareil
+verifier(app.cles_hors_ligne()[0] == "b:OL1022W", ("hors ligne : le livre en cours d'abord", app.cles_hors_ligne()[:3]))
+app.preparer_hors_ligne()
+th = app.taches["hors_ligne"]
+verifier(th["fini"] and th["fait"] == th["total"] and th["couv"] > 0 and app.stock.appareil.get("hors_ligne_t"), ("hors ligne préparé", th))
 shutil.rmtree(DOSS, ignore_errors=True)
 print(f"{N[0]} vérifications réussies")

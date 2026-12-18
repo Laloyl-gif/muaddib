@@ -132,6 +132,33 @@ try:
         pp.wait_for_timeout(800)
         tt = api("/api/etat")["profil"]["titres"]["b:OL1021W"]
         assert tt.get("page") == 120, ("progression", tt, erreurs)
+        # musique de lecture, puis une séance : écran noir, fin de séance, page atteinte
+        pp.click("[data-musique]")
+        pp.fill(".modale [data-lien]", "pas un lien")
+        pp.click(".modale [data-ok]")
+        pp.wait_for_selector(".modale [data-err]:not([hidden])")
+        pp.fill(".modale [data-lien]", "https://open.spotify.com/playlist/37i9dQZF1DX4sWSpwq3LiO?si=abc")
+        pp.click(".modale [data-ok]")
+        pp.wait_for_timeout(600)
+        assert api("/api/etat")["profil"]["titres"]["b:OL1021W"].get("musique", "").startswith("https://open.spotify.com/"), "musique enregistrée"
+        pp.wait_for_selector("[data-seance]")
+        pp.click("[data-seance]")
+        pp.wait_for_selector(".seance [data-temps]")
+        pp.wait_for_timeout(2200)
+        assert pp.inner_text(".seance [data-temps]") in ("0:01", "0:02", "0:03"), pp.inner_text(".seance [data-temps]")
+        capture(pp, "06c_seance")
+        pp.reload()                                    # la séance survit à un redémarrage
+        pp.wait_for_selector(".seance [data-temps]")
+        pp.click(".seance [data-fin]")
+        pp.fill(".modale [data-page]", "150")
+        capture(pp, "06d_fin_seance")
+        pp.click(".modale [data-ok]")
+        pp.wait_for_timeout(900)
+        et = api("/api/etat")["profil"]
+        se = [x for x in (et.get("seances") or {}).values() if not x.get("x")]
+        assert len(se) == 1 and se[0]["page_debut"] == 120 and se[0]["page_fin"] == 150 and et["titres"]["b:OL1021W"]["page"] == 150, ("séance", se, erreurs)
+        assert not pp.locator(".seance").count(), "écran de séance fermé"
+        pp.wait_for_selector(".se-liste")
         pp.click("[data-envie]")
         pp.wait_for_timeout(500)
         assert api("/api/etat")["profil"]["profil"]["reglages"]["envies"][0]["cle"] == "b:OL1021W", "envie enregistrée"
@@ -177,6 +204,18 @@ try:
         pp.wait_for_selector(".frise-detail h3")
         assert pp.inner_text(".frise-detail h3") in (num, "Avant 1900"), "frise des années de parution"
         capture(pp, "11_stats", plein=True)
+        an_ = time.localtime().tm_year
+        api("/api/action", {"type": "seance", "d": {"cle": "b:OL1021W", "debut": time.time() - 86400 * 2 - 3600 * 3, "minutes": 52, "page_debut": 150, "page_fin": 190}})
+        api("/api/action", {"type": "seance", "d": {"cle": "b:OL1021W", "debut": time.time() - 86400 * 9, "minutes": 35, "page_debut": 190, "page_fin": 215}})
+        pp.goto(URL + f"/#/stats?an={an_}")
+        pp.reload()
+        pp.wait_for_selector(".bilan-lien")
+        assert "3 séances" in pp.inner_text(".carte"), pp.inner_text(".carte")
+        capture(pp, "11b_stats_temps", plein=True)
+        pp.goto(URL + "/#/bilan?an=2025")
+        pp.wait_for_selector(".bl-mur a")
+        assert pp.locator(".bl-mur a").count() >= 5 and pp.locator(".bl-livre-an").count() == 1, "bilan de l'année"
+        capture(pp, "11c_bilan", plein=True)
         # bibliothèque, journal, listes, réglages
         pp.goto(URL + "/#/bibliotheque?o=lus")
         pp.wait_for_selector(".grille .vignette")
@@ -203,13 +242,17 @@ try:
         pp.goto(URL + "/#/reglages?o=lecture")
         pp.wait_for_selector("[data-vitesse]")
         capture(pp, "15_reglages_lecture")
+        pp.goto(URL + "/#/reglages?o=donnees")
+        pp.click("[data-hl-go]")
+        pp.wait_for_function("document.querySelector('[data-hl-etat]').textContent.startsWith('Prêt')", timeout=30000)
+        capture(pp, "16_hors_ligne")
         # téléphone
         tel = nav.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
         pt = tel.new_page()
         pt.on("pageerror", lambda e: erreurs.append(("tel", str(e))))
         chev = {}
         for nom, h in [("accueil", "#/"), ("livre", "#/livre/b:OL1021W"), ("decouvrir", "#/decouvrir"), ("biblio", "#/bibliotheque"), ("stats", "#/stats"),
-                       ("journal", "#/journal"), ("reglages", "#/reglages?o=notes"), ("profil", "#/profil"), ("goncourt", "#/palmares/goncourt")]:
+                       ("journal", "#/journal"), ("reglages", "#/reglages?o=notes"), ("bilan", "#/bilan?an=2025"), ("profil", "#/profil"), ("goncourt", "#/palmares/goncourt")]:
             pt.goto(URL + "/" + h)
             pt.wait_for_timeout(1600)
             capture(pt, "20_tel_" + nom, plein=True)
