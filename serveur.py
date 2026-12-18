@@ -563,50 +563,99 @@ class App:
         threading.Thread(target=self._importer, args=(tid, octets), daemon=True).start()
         return tid
 
+    def _importer_sauvegarde(self, t, doc):
+        """Une sauvegarde Muad'Dib (Réglages › Données › Exporter) : tout revient, réglages des notes prédites compris."""
+        if not isinstance(doc, dict) or "titres" not in doc:
+            raise ValueError("Ce fichier JSON n'est pas une sauvegarde de Muad'Dib.")
+        secs = _sauvegarde_sections(doc)
+        t["total"] = t["fait"] = t["trouves"] = len(secs["titres"]) + len(secs["pal"])
+        self.stock.action("import", {"sections": secs, "libelle": "Sauvegarde restaurée"})
+        regl = (doc.get("profil") or {}).get("reglages") or {}
+        if regl:
+            mien = ((self.stock.doc or {}).get("profil") or {}).get("reglages") or {}
+            self.stock.action("profil", {"champs": {"reglages": {k: v for k, v in regl.items() if k not in mien}}, "silencieux": True})
+        self.synchro.demander(2)
+        threading.Thread(target=self.assurer_fiches, kwargs={"limite": 200}, daemon=True).start()
+
     def _importer(self, tid, octets):
         t = self.taches[tid]
         try:
             texte = octets.decode("utf-8-sig", errors="replace")
+            if texte.lstrip().startswith("{"):
+                return self._importer_sauvegarde(t, json.loads(texte))
             lignes = list(csv.DictReader(io.StringIO(texte), delimiter=";" if texte.count(";") > texte.count(",") else ","))
             t["total"] = len(lignes)
             sections = {"titres": {}, "journal": {}, "pal": {}}
+            formats = {"papier": "papier", "broché": "papier", "relié": "papier", "paperback": "poche", "poche": "poche", "mass market paperback": "poche",
+                       "numérique": "numerique", "numerique": "numerique", "liseuse": "numerique", "ebook": "numerique", "kindle edition": "numerique",
+                       "digital": "numerique", "audio": "audio", "audiobook": "audio", "livre audio": "audio"}
+            jour = lambda v: (v or "").replace("/", "-")[:10] if re.fullmatch(r"\d{4}([-/]\d{2}([-/]\d{2})?)?", (v or "").strip()[:10]) else ""  # noqa: E731
             for i, l in enumerate(lignes):
                 t["fait"] = i + 1
                 l = {(k or "").strip().lower(): (v or "").strip() for k, v in l.items()}
                 titre = l.get("title") or l.get("titre") or ""
                 auteur = l.get("author") or l.get("authors") or l.get("auteur") or ""
-                isbn = re.sub(r"[^\dX]", "", l.get("isbn13") or l.get("isbn") or l.get("isbn/uid") or "")
                 cle = None
-                if len(isbn) in (10, 13):
+                ol = re.search(r"OL\d+W", l.get("open library") or l.get("cle") or l.get("clé") or "")
+                if ol:                                   # une sauvegarde de Muad'Dib : la clé Open Library suffit
+                    cle = "b:" + ol.group(0)
+                isbn = re.sub(r"[^\dX]", "", l.get("isbn13") or l.get("isbn") or l.get("isbn/uid") or "")
+                if not cle and len(isbn) in (10, 13):
                     try:
                         r = livres.recherche(isbn, n=1)
                         cle = r[0]["k"] if r else None
                     except (HorsLigne, ErreurHTTP):
                         cle = None
-                cle = cle or livres.resoudre(titre, auteur)
+                cle = cle or (livres.resoudre(titre, auteur) if titre else None)
                 if not cle:
                     t["non_trouves"].append(f"{titre} ({auteur})".strip())
                     continue
                 t["trouves"] += 1
-                note = l.get("my rating") or l.get("star rating") or l.get("note") or ""
-                try:
-                    note = float(note.replace(",", ".")) * (2 if float(note.replace(",", ".") or 0) <= 5 else 1) if note else None
-                except ValueError:
+                note = None
+                brut = (l.get("note /10") or l.get("note sur 10") or "").replace(",", ".")
+                if brut:
+                    try:
+                        note = float(brut)
+                    except ValueError:
+                        note = None
+                else:
+                    brut = (l.get("my rating") or l.get("star rating") or l.get("note") or "").replace(",", ".")
+                    try:
+                        note = float(brut) * (2 if float(brut) <= 5 else 1) if brut else None
+                    except ValueError:
+                        note = None
+                if note is not None and note <= 0:
                     note = None
-                etat = (l.get("exclusive shelf") or l.get("read status") or l.get("statut") or "").lower()
-                date = (l.get("date read") or l.get("last date read") or l.get("date de lecture") or "").replace("/", "-")[:10]
-                if etat in ("to-read", "to read", "à lire", "a lire", "pal"):
-                    sections["pal"][cle] = {"ajout": (l.get("date added") or time.strftime("%Y-%m-%d")).replace("/", "-")[:10], "note": ""}
+                note = round(note * 2) / 2 if note else None
+                etat = livres.sans_accents(l.get("exclusive shelf") or l.get("read status") or l.get("statut") or "lu")
+                date = jour(l.get("date read") or l.get("last date read") or l.get("date de lecture"))
+                debut = jour(l.get("date started") or l.get("date de début") or l.get("date de debut"))
+                fmt = formats.get((l.get("format") or l.get("binding") or "").lower())
+                coeur = livres.sans_accents(l.get("coup de cœur") or l.get("coup de coeur") or "") in ("oui", "1", "x", "true")
+                page = int(l["page"]) if (l.get("page") or "").isdigit() else 0
+                pages = int(l["pages"]) if (l.get("pages") or "").isdigit() else None
+                avis = l.get("my review") or l.get("avis") or l.get("review") or ""
+                if etat in ("to-read", "to read", "a lire", "pal"):
+                    if cle not in sections["titres"]:
+                        sections["pal"][cle] = {"ajout": jour(l.get("date added") or l.get("date d'ajout")) or time.strftime("%Y-%m-%d"), "note": ""}
                     continue
-                if etat in ("currently-reading", "currently reading", "en cours"):
-                    sections["titres"][cle] = {"etat": "en_cours", "page": 0, "debut": time.strftime("%Y-%m-%d")}
+                sections["pal"].pop(cle, None)
+                if etat in ("currently-reading", "currently reading", "en cours", "reading"):
+                    sections["titres"][cle] = dict(sections["titres"].get(cle) or {}, etat="en_cours", page=page, debut=debut or time.strftime("%Y-%m-%d"))
                     continue
-                sections["titres"][cle] = {"lu": True, "etat": "lu", **({"note": round(note * 2) / 2} if note else {})}
-                if date or note:
-                    jid = "imp" + hashlib.sha1(f"{cle}{date}".encode()).hexdigest()[:10]
-                    sections["journal"][jid] = {"cle": cle, "date": date if re.fullmatch(r"\d{4}(-\d{2}(-\d{2})?)?", date) else "",
-                                                "approx": not date, **({"note": round(note * 2) / 2} if note else {}),
-                                                **({"critique": l["my review"][:4000]} if l.get("my review") else {})}
+                if etat in ("abandonne", "abandon", "did-not-finish", "dnf"):
+                    jid = "imp" + hashlib.sha1(f"{cle}abandon{date}".encode()).hexdigest()[:10]
+                    sections["journal"][jid] = {"cle": cle, "date": date, "debut": debut or None, "abandon": True, "page": page, "note": note, "critique": avis[:4000]}
+                    if cle not in sections["titres"]:
+                        sections["titres"][cle] = {"etat": "abandon"}
+                    continue
+                titre_ = dict(sections["titres"].get(cle) or {}, lu=True, etat="lu")
+                titre_.update({k: v for k, v in (("note", note), ("coeur", coeur or None), ("format", fmt)) if v})
+                sections["titres"][cle] = titre_
+                jid = "imp" + hashlib.sha1(f"{cle}{date}{i}".encode()).hexdigest()[:10]
+                sections["journal"][jid] = {"cle": cle, "date": date, "approx": not date, "debut": debut or None,
+                                            **({"note": note} if note else {}), **({"coeur": True} if coeur else {}), **({"format": fmt} if fmt else {}),
+                                            **({"pages": pages} if pages else {}), **({"critique": avis[:4000]} if avis else {})}
             self.stock.action("import", {"sections": sections, "libelle": "Import"})
             self.synchro.demander(2)
             threading.Thread(target=self.assurer_fiches, kwargs={"limite": 200}, daemon=True).start()
@@ -614,6 +663,11 @@ class App:
             t["erreur"] = str(e)[:300]
         finally:
             t["fini"] = True
+
+
+def _sauvegarde_sections(doc):
+    return {k: {c: v for c, v in (doc.get(k) or {}).items() if isinstance(v, dict) and not v.get("x")}
+            for k in ("titres", "journal", "pal", "listes", "favoris", "objectifs", "classements")}
 
 
 def fabriquer_handler(app):
@@ -824,9 +878,19 @@ def fabriquer_handler(app):
                 app.synchro.demander(0)
                 return self._envoyer(200, {"ok": True})
             if r == "compte/creer":
-                compte.creer(app, self._json())
+                g = app.synchro.reglages
+                if not g.get("depot") or not g.get("jeton"):
+                    raise ValueError("Avant de créer le compte : colle le dépôt et un jeton GitHub qui peut écrire dans ce dépôt (juste en dessous), puis « Enregistrer ».")
+                pid = compte.creer(app, self._json())
                 app._apres_compte()
-                return self._envoyer(200, app.etat())
+                # le compte doit être en ligne pour qu'on puisse s'y connecter ailleurs : on l'envoie tout de suite
+                try:
+                    app.synchro.cycle()
+                except Exception:  # noqa: BLE001
+                    pass
+                err = app.synchro.etat.get("erreur") or ""
+                return self._envoyer(200, dict(app.etat(), identifiant=pid,
+                                               avertissement=f"Compte créé sur cet appareil, mais pas encore envoyé sur GitHub : {err}" if err else ""))
             if r == "compte/connexion":
                 compte.connexion(app, self._json())
                 app._apres_compte()

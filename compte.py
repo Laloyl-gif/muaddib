@@ -148,7 +148,8 @@ def connexion(app, corps):
     try:
         fichiers = synchro._lister()
         if f"{pid}.prive" not in fichiers:
-            raise ValueError("Aucun compte avec cet identifiant (ou il n'a pas encore été enregistré en ligne).")
+            raise ValueError(f"Aucun compte Muad'Dib « {pid} » en ligne. Un compte Silencio ne marche pas ici : crée d'abord ton compte "
+                             "Muad'Dib sur le PC (Réglages › Compte et amis), avec un jeton GitHub qui peut écrire dans le dépôt MuadDib.")
         env = json.loads(gzip.decompress(synchro._lire(f"{pid}.prive")).decode("utf-8"))
         pub = json.loads(gzip.decompress(synchro._lire(f"{pid}.json.gz")).decode("utf-8")) \
             if f"{pid}.json.gz" in fichiers else None

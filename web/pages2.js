@@ -213,7 +213,7 @@ function rProfil(z) {
 }
 function rCompte(z) {
   const c = S.etat.compte || {}, g = S.etat.appareil?.github || {}, s = S.etat.sync || {};
-  z.innerHTML = `<section><h2>Compte</h2>${c.connecte ? `<p>Connecté : <b>${esc(c.id)}</b>. Tes lectures te suivent sur tous tes appareils.</p><div class="boutons gauche"><button class="bouton" data-deco>Me déconnecter</button></div>`
+  z.innerHTML = `<section><h2>Compte</h2>${c.connecte ? `<p>Connecté : <b>${esc(c.id)}</b>. ${s.erreur ? `<span class="danger">Mais la synchro échoue : ${esc(s.erreur)}</span>` : "Tes lectures te suivent sur tous tes appareils : sur le téléphone, « J'ai déjà un compte » avec cet identifiant."}</p><div class="boutons gauche"><button class="bouton" data-deco>Me déconnecter</button></div>`
       : `<p class="muet">Un compte (identifiant et mot de passe) garde tes lectures sur GitHub, chiffrées pour ce qui est privé, et permet d'avoir des amis. Il faut d'abord régler le dépôt ci-dessous.</p>
       <div class="deux"><input class="champ" data-ident placeholder="Identifiant" value="${esc(S.etat.appareil?.profil || "")}"><input class="champ" type="password" data-mdp placeholder="Mot de passe (10 caractères au moins)"></div>
       <div class="boutons gauche"><button class="bouton plein" data-creer>Créer le compte (avec mes lectures)</button><button class="bouton" data-connexion>Me connecter</button></div>`}</section>
@@ -226,14 +226,22 @@ function rCompte(z) {
   const on = (s, f) => { const b = $(s, z); if (b) b.onclick = f; };
   const recharger = async () => { await S.chargerEtat(); await S.chargerBase(); S.rafraichir(); };
   on("[data-deco]", async () => { if (await S.confirmer("Te déconnecter sur cet appareil ?", "Me déconnecter")) { await S.post("/api/compte/deconnexion"); await S.chargerEtat(); S.aller("#/"); } });
-  on("[data-creer]", async () => { try { await S.post("/api/compte/creer", { convertir: true, identifiant: $("[data-ident]", z).value, mot_de_passe: $("[data-mdp]", z).value }); S.toast("Compte créé"); recharger(); } catch (e) { S.toast(e.message); } });
+  on("[data-creer]", async () => {
+    const ident = $("[data-ident]", z).value.trim().toLowerCase(), local = S.etat.appareil?.profil || "";
+    try {
+      // même identifiant que le profil de cet appareil : il devient le compte ; sinon, nouveau compte qui garde tes lectures
+      const r = await S.post("/api/compte/creer", ident === local ? { convertir: true, mot_de_passe: $("[data-mdp]", z).value } : { identifiant: ident, garder_local: true, mot_de_passe: $("[data-mdp]", z).value });
+      S.modale({ titre: r.avertissement ? "Compte créé, pas encore en ligne" : "Compte créé", corps: `<p>Ton identifiant : <b>${esc(r.identifiant)}</b>. Sur le téléphone : « J'ai déjà un compte », avec cet identifiant et ce mot de passe.</p>${r.avertissement ? `<p class="danger">${esc(r.avertissement)}</p>` : ""}` });
+      recharger();
+    } catch (e) { S.toast(e.message); }
+  });
   on("[data-connexion]", async () => { try { await S.post("/api/compte/connexion", { identifiant: $("[data-ident]", z).value, mot_de_passe: $("[data-mdp]", z).value, garder_local: true }); S.toast("Connecté"); recharger(); } catch (e) { S.toast(e.message); } });
   on("[data-sync-ok]", async () => { await S.post("/api/reglages", { github: { depot: $("[data-depot]", z).value, jeton: $("[data-jeton]", z).value } }); S.toast("Enregistré"); recharger(); });
   on("[data-hc-ok]", async () => { await S.post("/api/reglages", { hardcover: $("[data-hc]", z).value }); S.toast("Clé Hardcover enregistrée"); recharger(); });
 }
 function rDonnees(z) {
-  z.innerHTML = `<section><h2>Importer tes lectures</h2><p class="muet">Un fichier CSV exporté de <b>Goodreads</b> (My Books › Import and export › Export library), de <b>StoryGraph</b> (Manage account › Export), ou un tableur avec les colonnes Titre, Auteur, Note (sur 5 ou 10), Date de lecture, Statut (lu, en cours, à lire).</p>
-      <input type="file" accept=".csv,text/csv" data-fichier><div data-tache></div></section>
+  z.innerHTML = `<section><h2>Importer tes lectures</h2><p class="muet">Une sauvegarde de Muad'Dib (le fichier .json de « Télécharger mes données », ou son CSV), un CSV exporté de <b>Goodreads</b> (My Books › Import and export › Export library) ou de <b>StoryGraph</b> (Manage account › Export), ou un tableur avec les colonnes Titre, Auteur, Note (sur 5 ou 10, ou une colonne « Note /10 »), Date de lecture, Statut (lu, en cours, à lire, abandonné). Rien n'est écrasé : ce qui est déjà là et plus récent reste.</p>
+      <input type="file" accept=".csv,.json,text/csv,application/json" data-fichier><div data-tache></div></section>
     ${/Windows/i.test(navigator.userAgent) ? `<section><h2>Raccourci du bureau</h2><p class="muet">Crée le raccourci « Muad'Dib » sur le bureau et dans le menu Démarrer.</p><button class="bouton" data-raccourci>Créer le raccourci du bureau</button></section>` : ""}
     <section><h2>Exporter</h2><p class="muet">Tout ton profil dans un fichier (lectures, notes, listes, réglages).</p><a class="bouton" href="/api/export" download="muaddib.json">Télécharger mes données</a></section>`;
   const rac = $("[data-raccourci]", z);

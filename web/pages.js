@@ -409,7 +409,7 @@ P.bienvenue = async vue => {
   vue.innerHTML = `<div class="bienvenue"><img src="oeil.svg" alt="" class="bv-logo"><h1>Muad'Dib</h1><p class="muet">Ton journal de lecture : ce que tu lis, ce que tu en as pensé, ce que tu devrais lire ensuite.</p>
     <div class="bv-choix">
       <section class="carte"><h2>Nouveau profil</h2><input class="champ" data-nom placeholder="Ton prénom"><button class="bouton plein" data-creer>Commencer</button></section>
-      <section class="carte"><h2>J'ai déjà un compte</h2><input class="champ" data-id placeholder="Identifiant"><input class="champ" type="password" data-mdp placeholder="Mot de passe"><button class="bouton" data-connexion>Me connecter</button><p class="mini discret">Il faut d'abord régler le dépôt GitHub (Réglages) ou rejoindre avec une invitation.</p></section>
+      <section class="carte"><h2>J'ai déjà un compte</h2><input class="champ" data-id placeholder="Identifiant"><input class="champ" type="password" data-mdp placeholder="Mot de passe"><button class="bouton" data-connexion>Me connecter</button><p class="mini discret">Ton compte Muad'Dib (créé sur le PC dans Réglages › Compte et amis). Ton compte Silencio ne marche pas ici.</p></section>
       <section class="carte"><h2>Une invitation ?</h2><input class="champ" data-code placeholder="Colle le code d'invitation"><button class="bouton" data-rejoindre>Rejoindre</button></section>
     </div></div>`;
   $("[data-creer]", vue).onclick = async () => { const nom = $("[data-nom]", vue).value.trim(); if (!nom) return S.toast("Écris ton prénom."); try { await S.post("/api/profil/choisir", { id: nom, nom }); await S.chargerEtat(); await S.chargerBase(); S.aller("#/"); } catch (e) { S.toast(e.message); } };
